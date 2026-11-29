@@ -124,6 +124,7 @@ describe('handleConnection', () => {
     expect(serveChat).toHaveBeenCalledWith(
       {messages: [{role: 'user', content: 'hi'}]},
       expect.anything(),
+      'org/model.gguf',
     );
     expect(socket.output).toBe('served');
     expect(socket.ended).toBe(true);

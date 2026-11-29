@@ -17,8 +17,26 @@ export interface WireError {
   code: string;
 }
 
+export type WireRole = 'system' | 'user' | 'assistant' | 'tool';
+
+/** `function.arguments` is JSON-encoded text on the wire, as OpenAI defines it. */
+export interface WireToolCall {
+  id: string;
+  type: 'function';
+  function: {name: string; arguments: string};
+}
+
+export interface WireMessage {
+  role: WireRole;
+  content: string;
+  tool_calls?: WireToolCall[];
+  tool_call_id?: string;
+}
+
 export interface ValidatedChat {
-  messages: RNLlamaOAICompatibleMessage[];
+  messages: WireMessage[];
+  /** The model the client named; undefined when it left the field out. */
+  model: string | undefined;
   nPredict: number;
   stop: string[] | undefined;
   sampling: Partial<CompletionParams>;
@@ -38,7 +56,7 @@ export type ValidatedChatRequest =
 
 type Json = Record<string, unknown>;
 
-const ROLES = new Set(['system', 'user', 'assistant']);
+const ROLES = new Set(['system', 'user', 'assistant', 'tool']);
 
 const SAMPLING_FIELDS: [string, keyof CompletionParams][] = [
   ['temperature', 'temperature'],
@@ -105,19 +123,104 @@ function messageContent(content: unknown): string {
     .join('');
 }
 
-function toMessages(messages: unknown): RNLlamaOAICompatibleMessage[] {
+/**
+ * One tool call as llama.rn / OpenAI accept it. An arguments object is
+ * stringified rather than rejected: chat templates render `arguments` as text,
+ * and several clients send the object form.
+ */
+function toolCallOf(call: unknown): WireToolCall {
+  if (!isObject(call)) {
+    invalid('each tool call must be an object');
+  }
+  if (typeof call.id !== 'string' || call.id.length === 0) {
+    invalid('each tool call needs a string id');
+  }
+  const fn = call.function;
+  if (!isObject(fn) || typeof fn.name !== 'string' || fn.name.length === 0) {
+    invalid('each tool call needs function.name');
+  }
+  const args = fn.arguments;
+  let encoded: string;
+  if (typeof args === 'string') {
+    encoded = args;
+  } else if (isObject(args)) {
+    encoded = JSON.stringify(args);
+  } else {
+    invalid('function.arguments must be a JSON string or an object');
+  }
+  return {
+    id: call.id,
+    type: 'function',
+    function: {name: fn.name, arguments: encoded},
+  };
+}
+
+function toolCallsOf(value: unknown): WireToolCall[] | undefined {
+  if (!isPresent(value)) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    invalid('tool_calls must be an array');
+  }
+  return value.length === 0 ? undefined : value.map(toolCallOf);
+}
+
+/**
+ * `tool` messages carry the outcome of a call and must name it with
+ * `tool_call_id`; an assistant turn that called tools may have empty content.
+ * Everything else is dropped, so a client cannot smuggle stray fields into the
+ * chat template.
+ */
+function toMessage(message: unknown): WireMessage {
+  if (!isObject(message) || !ROLES.has(message.role as string)) {
+    invalid('each message needs a role of system, user, assistant or tool');
+  }
+  const role = message.role as WireRole;
+  if (role !== 'assistant' && isPresent(message.tool_calls)) {
+    invalid('tool_calls belong on assistant messages');
+  }
+  const toolCalls =
+    role === 'assistant' ? toolCallsOf(message.tool_calls) : undefined;
+
+  let content: string;
+  if (isPresent(message.content)) {
+    content = messageContent(message.content);
+  } else if (role === 'assistant') {
+    content = '';
+  } else {
+    invalid('message content must be a string or an array of parts');
+  }
+
+  const built: WireMessage = {role, content};
+  if (toolCalls !== undefined && toolCalls.length > 0) {
+    built.tool_calls = toolCalls;
+  }
+  if (role === 'tool') {
+    const callId = message.tool_call_id;
+    if (typeof callId !== 'string' || callId.length === 0) {
+      invalid('tool messages need a string tool_call_id');
+    }
+    built.tool_call_id = callId;
+  }
+  return built;
+}
+
+function toMessages(messages: unknown): WireMessage[] {
   if (!Array.isArray(messages) || messages.length === 0) {
     invalid('messages must be a non-empty array');
   }
-  return messages.map(message => {
-    if (!isObject(message) || !ROLES.has(message.role as string)) {
-      invalid('each message needs a role of system, user or assistant');
-    }
-    return {
-      role: message.role as string,
-      content: messageContent(message.content),
-    };
-  });
+  return messages.map(toMessage);
+}
+
+/** Absent is fine (the served model is used); a wrong type is not. */
+function modelName(value: unknown): string | undefined {
+  if (!isPresent(value)) {
+    return undefined;
+  }
+  if (typeof value !== 'string' || value.length === 0) {
+    invalid('model must be a non-empty string');
+  }
+  return value;
 }
 
 function finiteOrAbsent(body: Json, name: string): number | undefined {
@@ -232,6 +335,7 @@ export function validateChatRequest(body: unknown): ValidatedChatRequest {
       ok: true,
       request: {
         messages: toMessages(body.messages),
+        model: modelName(body.model),
         nPredict: maxTokens(body),
         stop: clientStop(body.stop),
         sampling: sampling(body),
@@ -269,7 +373,9 @@ export function buildChatParams(
 ): ApiCompletionParams {
   const params: CompletionParams = {
     ...base,
-    messages: chat.messages,
+    // Wire messages are already normalised to what the template understands;
+    // the cast covers only llama.rn's narrower tool-call typing.
+    messages: chat.messages as unknown as RNLlamaOAICompatibleMessage[],
     n_predict: chat.nPredict,
     stop: chat.stop ? [...new Set([...stopWords, ...chat.stop])] : stopWords,
     ...chat.sampling,
@@ -314,7 +420,9 @@ export function newCompletionIds(
   return {id: `chatcmpl-${random}`, created: Math.floor(now / 1000), model};
 }
 
-export function finishReason(result: CompletionResult): 'length' | 'stop' | 'tool_calls' {
+export function finishReason(
+  result: CompletionResult,
+): 'length' | 'stop' | 'tool_calls' {
   if (result.tool_calls && result.tool_calls.length > 0) {
     return 'tool_calls';
   }

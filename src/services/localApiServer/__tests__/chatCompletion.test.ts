@@ -234,6 +234,32 @@ describe('serveChatCompletion', () => {
     expect(jsonOf(text()).error.code).toBe('no_model');
   });
 
+  it('answers 404 model_not_found for a model it does not serve', async () => {
+    withLocalModel();
+    const {channel, text} = makeChannel();
+    await serveChatCompletion(body({model: 'no-such-model'}), channel);
+
+    expect(statusOf(text())).toBe(404);
+    expect(jsonOf(text()).error).toEqual({
+      message: 'Model "no-such-model" is not loaded in PocketPal',
+      type: 'invalid_request_error',
+      code: 'model_not_found',
+    });
+    expect(mockStore.acquireGeneration).not.toHaveBeenCalled();
+  });
+
+  it('serves a request that names the loaded model', async () => {
+    const fake = withLocalModel();
+    const {channel, text} = makeChannel();
+    const served = serveChatCompletion(body({model: 'model-1'}), channel);
+    await flush();
+    fake.settle({content: 'hello', text: 'hello'});
+    await served;
+
+    expect(statusOf(text())).toBe(200);
+    expect(jsonOf(text()).model).toBe('model-1');
+  });
+
   it('ends a remote model lease unused and answers 503', async () => {
     const remote = new OpenAICompletionEngine({
       url: 'http://example',
