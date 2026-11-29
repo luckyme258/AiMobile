@@ -24,6 +24,10 @@ export interface ValidatedChat {
   sampling: Partial<CompletionParams>;
   responseFormat: CompletionParams['response_format'] | undefined;
   enableThinking: boolean | undefined;
+  /** SPIKE: OpenAI function tools, forwarded into the chat template. */
+  tools: object[] | undefined;
+  /** SPIKE: 'auto' | 'none' | 'required' | a single function name. */
+  toolChoice: string | undefined;
   stream: boolean;
   includeUsage: boolean;
 }
@@ -171,6 +175,48 @@ function requestedThinking(body: Json): boolean | undefined {
 }
 
 /**
+ * SPIKE: OpenAI function tools. Kept structurally validated here — an entry
+ * without a function name would make the Jinja template render garbage.
+ */
+function toolsOf(body: Json): object[] | undefined {
+  const tools = body.tools;
+  if (!isPresent(tools)) {
+    return undefined;
+  }
+  if (!Array.isArray(tools)) {
+    invalid('tools must be an array');
+  }
+  for (const tool of tools) {
+    if (!isObject(tool)) {
+      invalid('each tool must be an object');
+    }
+    const fn = tool.function;
+    if (!isObject(fn) || typeof fn.name !== 'string') {
+      invalid('each tool needs function.name');
+    }
+  }
+  return tools as object[];
+}
+
+/** SPIKE: llama.rn takes a single string; a pinned tool collapses to its name. */
+function toolChoiceOf(body: Json): string | undefined {
+  const choice = body.tool_choice;
+  if (!isPresent(choice)) {
+    return undefined;
+  }
+  if (typeof choice === 'string') {
+    return choice;
+  }
+  if (isObject(choice)) {
+    const fn = choice.function;
+    if (isObject(fn) && typeof fn.name === 'string') {
+      return fn.name;
+    }
+  }
+  invalid('tool_choice must be a string or a function reference');
+}
+
+/**
  * Checks an OpenAI chat-completion body without reading any app state. Fields
  * the server cannot honour are rejected, not dropped, so a client never
  * mistakes an ignored tool or image for a model that declined it.
@@ -193,6 +239,8 @@ export function validateChatRequest(body: unknown): ValidatedChatRequest {
           ? (body.response_format as CompletionParams['response_format'])
           : undefined,
         enableThinking: requestedThinking(body),
+        tools: toolsOf(body),
+        toolChoice: toolChoiceOf(body),
         stream: body.stream === true,
         includeUsage:
           isObject(streamOptions) && streamOptions.include_usage === true,
@@ -228,6 +276,14 @@ export function buildChatParams(
   };
   if (chat.responseFormat) {
     params.response_format = chat.responseFormat;
+  }
+  // SPIKE: the tool definitions must reach the chat template, which is where
+  // llama.rn injects them (llama-chat / Jinja formatting), not the sampler.
+  if (chat.tools && chat.tools.length > 0) {
+    params.tools = chat.tools;
+  }
+  if (chat.toolChoice) {
+    params.tool_choice = chat.toolChoice;
   }
   const enableThinking = chat.enableThinking ?? base.enable_thinking;
 
