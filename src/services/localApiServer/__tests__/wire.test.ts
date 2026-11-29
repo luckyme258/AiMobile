@@ -154,6 +154,119 @@ describe('validateChatRequest and buildChatParams', () => {
     ).not.toHaveProperty('model');
   });
 
+  it('reads the model the client names', () => {
+    expect(mapped({...user, model: 'org/model.gguf'}).model).toBe(
+      'org/model.gguf',
+    );
+    expect(mapped(user).model).toBeUndefined();
+  });
+
+  it('rejects a model that is not a string', () => {
+    expect(rejected({...user, model: 7})).toMatchObject({
+      status: 400,
+      code: 'invalid_request',
+    });
+  });
+
+  it('keeps assistant tool calls and tool results', () => {
+    const {params} = mapped({
+      messages: [
+        {role: 'user', content: 'weather in Beijing?'},
+        {
+          role: 'assistant',
+          content: null,
+          tool_calls: [
+            {
+              id: 'call_1',
+              type: 'function',
+              function: {name: 'get_weather', arguments: '{"city":"Beijing"}'},
+            },
+          ],
+        },
+        {role: 'tool', tool_call_id: 'call_1', content: '{"temp_c":3}'},
+      ],
+    });
+    expect(params.messages).toEqual([
+      {role: 'user', content: 'weather in Beijing?'},
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [
+          {
+            id: 'call_1',
+            type: 'function',
+            function: {name: 'get_weather', arguments: '{"city":"Beijing"}'},
+          },
+        ],
+      },
+      {role: 'tool', content: '{"temp_c":3}', tool_call_id: 'call_1'},
+    ]);
+  });
+
+  it('stringifies tool-call arguments sent as an object', () => {
+    const {params} = mapped({
+      messages: [
+        {role: 'user', content: 'hi'},
+        {
+          role: 'assistant',
+          content: 'calling',
+          tool_calls: [
+            {
+              id: 'call_1',
+              type: 'function',
+              function: {name: 'now', arguments: {tz: 'CST'}},
+            },
+          ],
+        },
+      ],
+    });
+    expect(params.messages[1]).toEqual({
+      role: 'assistant',
+      content: 'calling',
+      tool_calls: [
+        {
+          id: 'call_1',
+          type: 'function',
+          function: {name: 'now', arguments: '{"tz":"CST"}'},
+        },
+      ],
+    });
+  });
+
+  it.each([
+    ['a tool result without tool_call_id', {role: 'tool', content: 'x'}],
+    [
+      'tool_calls on a user message',
+      {
+        role: 'user',
+        content: 'x',
+        tool_calls: [{id: 'a', type: 'function', function: {name: 'f'}}],
+      },
+    ],
+    [
+      'a tool call without an id',
+      {
+        role: 'assistant',
+        content: 'x',
+        tool_calls: [
+          {type: 'function', function: {name: 'f', arguments: '{}'}},
+        ],
+      },
+    ],
+    [
+      'tool-call arguments that are neither string nor object',
+      {
+        role: 'assistant',
+        content: 'x',
+        tool_calls: [{id: 'a', function: {name: 'f', arguments: 3}}],
+      },
+    ],
+  ])('rejects %s', (_label, message) => {
+    expect(
+      rejected({messages: [{role: 'user', content: 'hi'}, message]}),
+    ).toMatchObject({status: 400, code: 'invalid_request'});
+  });
+
   it('accepts an empty tools list and tool_choice none', () => {
     expect(
       validateChatRequest({...user, tools: [], tool_choice: 'none'}).ok,
@@ -186,7 +299,7 @@ describe('validateChatRequest and buildChatParams', () => {
     ['a non-object body', []],
     ['missing messages', {}],
     ['empty messages', {messages: []}],
-    ['an unknown role', {messages: [{role: 'tool', content: 'x'}]}],
+    ['an unknown role', {messages: [{role: 'developer', content: 'x'}]}],
     ['non-string content', {messages: [{role: 'user', content: 3}]}],
     ['a non-numeric temperature', {...user, temperature: 'hot'}],
     ['a non-string stop', {...user, stop: [1]}],

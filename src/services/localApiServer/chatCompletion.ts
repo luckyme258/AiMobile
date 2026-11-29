@@ -54,6 +54,13 @@ const ABORTED: WireError = {
   code: 'generation_aborted',
 };
 
+const modelNotFound = (model: string): WireError => ({
+  status: 404,
+  message: `Model "${model}" is not loaded in PocketPal`,
+  type: 'invalid_request_error',
+  code: 'model_not_found',
+});
+
 const internalError = (error: unknown): WireError => ({
   status: 500,
   message: error instanceof Error ? error.message : 'Generation failed',
@@ -61,13 +68,16 @@ const internalError = (error: unknown): WireError => ({
   code: 'internal_error',
 });
 
-/** The global user layer of the chat settings, tools now preserved for the spike. */
+/** The global user layer of the chat settings; tools stay per request. */
 export function serverBaseParams(): CompletionParams {
   const base: CompletionParams = {
     ...defaultCompletionSettings,
     ...toJS(chatSessionStore.newChatCompletionSettings),
   };
-  // SPIKE: do not strip tools/tool_choice so the engine receives them.
+  // Tools belong to the request that asks for them; ambient chat settings must
+  // not hand every API call a toolset it never requested.
+  delete base.tools;
+  delete base.tool_choice;
   return base;
 }
 
@@ -108,7 +118,11 @@ async function completeStreaming(
   const sent = {content: '', reasoning_content: ''};
   const unsent = (field: keyof typeof sent, text: string | undefined) =>
     text?.startsWith(sent[field]) ? text.slice(sent[field].length) : '';
-  const sendDeltas = (snapshot: Partial<typeof sent> & {tool_calls?: CompletionStreamData['tool_calls']}) => {
+  const sendDeltas = (
+    snapshot: Partial<typeof sent> & {
+      tool_calls?: CompletionStreamData['tool_calls'];
+    },
+  ) => {
     const content = unsent('content', snapshot.content);
     const reasoning = unsent('reasoning_content', snapshot.reasoning_content);
     const toolCalls = snapshot.tool_calls;
@@ -159,10 +173,14 @@ async function completeStreaming(
 /**
  * Serves one validated chat request on the generation lease. Every path that
  * is granted a lease ends it, last, once the completion has settled.
+ *
+ * `servedModelId` is the model the endpoint advertises; a request that names a
+ * different one is refused instead of silently answered by the loaded model.
  */
 export async function serveChatCompletion(
   body: unknown,
   channel: ResponseChannel,
+  servedModelId?: string,
 ): Promise<void> {
   const startedAt = Date.now();
   const validated = validateChatRequest(body);
@@ -171,6 +189,16 @@ export async function serveChatCompletion(
     return;
   }
   const request = validated.request;
+
+  const served = servedModelId ?? modelStore.activeModelId;
+  if (
+    request.model !== undefined &&
+    served !== undefined &&
+    request.model !== served
+  ) {
+    writeError(channel, 404, modelNotFound(request.model));
+    return;
+  }
 
   const lease = await modelStore.acquireGeneration();
   if (!lease) {

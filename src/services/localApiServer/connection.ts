@@ -163,7 +163,7 @@ async function route(
     return;
   }
   try {
-    await serveChatCompletion(body, channel);
+    await serveChatCompletion(body, channel, ctx.getServedModelId());
   } finally {
     ctx.release();
   }
