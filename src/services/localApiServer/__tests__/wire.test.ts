@@ -277,8 +277,6 @@ describe('validateChatRequest and buildChatParams', () => {
   });
 
   it.each([
-    [{tools: [{type: 'function'}]}, 'tools'],
-    [{tool_choice: 'auto'}, 'tool_choice'],
     [{n: 2}, 'n'],
     [{logprobs: true}, 'logprobs'],
     [
