@@ -220,17 +220,20 @@ describe('validateChatRequest and buildChatParams', () => {
         },
       ],
     });
-    expect(params.messages[1]).toEqual({
-      role: 'assistant',
-      content: 'calling',
-      tool_calls: [
-        {
-          id: 'call_1',
-          type: 'function',
-          function: {name: 'now', arguments: '{"tz":"CST"}'},
-        },
-      ],
-    });
+    expect(params.messages).toEqual([
+      {role: 'user', content: 'hi'},
+      {
+        role: 'assistant',
+        content: 'calling',
+        tool_calls: [
+          {
+            id: 'call_1',
+            type: 'function',
+            function: {name: 'now', arguments: '{"tz":"CST"}'},
+          },
+        ],
+      },
+    ]);
   });
 
   it.each([
