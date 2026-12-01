@@ -114,3 +114,5 @@ android/android-build.log
 workflows/
 # Keep the CI workflow definitions tracked despite the rule above.
 !.github/workflows/
+# CI artifact downloads (APK zips and their extractions)
+/dist/
