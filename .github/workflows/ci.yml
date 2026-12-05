@@ -154,6 +154,9 @@ jobs:
     # the tool-calling spike is verified on the phone.
     needs: [detect-changes]
     if: needs.detect-changes.outputs.translation_only != 'true'
+    # Job-level override: the default read-only token cannot publish the APK.
+    permissions:
+      contents: write
     env:
       # Declared here rather than in android/gradle.properties: llama.rn's own
       # android/gradle.properties sets rnllamaBuildFromSource, and a subproject's
@@ -393,6 +396,23 @@ jobs:
         with:
           name: android-release-apk
           path: android/app/build/outputs/apk/prod/release/app-prod-release.apk
+
+      # Downloading an artifact needs a token; a release asset does not. Mirror
+      # the APK onto a rolling prerelease so a machine without a PAT can fetch
+      # the exact build this run produced.
+      - name: Publish the APK to a rolling release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view ci-latest >/dev/null 2>&1 ||
+            gh release create ci-latest \
+              --title "CI build ${{ github.run_number }}" \
+              --notes "Rolling build of ${{ github.sha }}; replaced on every push to main." \
+              --prerelease
+          gh release upload ci-latest \
+            android/app/build/outputs/apk/prod/release/app-prod-release.apk \
+            --clobber
 
   # Job for iOS build
   build-ios:
